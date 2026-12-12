@@ -15,6 +15,10 @@ _NS = {'d': 'DAV:'}
 _MES_RE = re.compile(r'^\d{4}-\d{2}$')
 _CHUNK = 1024 * 1024
 
+# Prefixos dos zips que compõem um mês completo.
+PREFIXOS_ESPERADOS = ('Empresas', 'Estabelecimentos', 'Socios', 'Simples', 'Cnaes',
+                      'Motivos', 'Municipios', 'Naturezas', 'Paises', 'Qualificacoes')
+
 
 def _nome_seguro(nome: str) -> bool:
     """False para nomes vazios, '.', '..' ou com '/', '\\' ou NUL (risco de path traversal)."""
@@ -55,6 +59,8 @@ def listar_meses() -> list[str]:
 
 def escolher_mes(meses: list[str], rf_mes: str | None) -> str:
     """Devolve o mês pedido (RF_MES) ou, se vazio, o mais recente."""
+    if not meses:
+        raise ValueError('Nenhum mês disponível na fonte da Receita.')
     pedido = (rf_mes or '').strip()
     if not pedido:
         return max(meses)
@@ -68,6 +74,36 @@ def listar_zips(mes: str) -> list[tuple[str, int]]:
     """(nome, tamanho) dos arquivos .zip do mês, ordenados por nome."""
     return sorted((i['nome'], i['tamanho']) for i in listar(quote(mes, safe='') + '/')
                   if not i['pasta'] and i['nome'].lower().endswith('.zip'))
+
+
+def prefixos_faltando(zips: list[tuple[str, int]]) -> list[str]:
+    """Prefixos esperados sem nenhum zip correspondente, na ordem de PREFIXOS_ESPERADOS."""
+    return [p for p in PREFIXOS_ESPERADOS
+            if not any(nome.startswith(p) for nome, _ in zips)]
+
+
+def escolher_mes_completo(meses: list[str],
+                          rf_mes: str | None) -> tuple[str, list[tuple[str, int]]]:
+    """Devolve (mês, zips) do mês pedido (RF_MES, que deve estar completo) ou,
+    se vazio, do mais recente que esteja completo (o mês mais novo pode ainda
+    estar sendo publicado)."""
+    pedido = (rf_mes or '').strip()
+    if pedido:
+        mes = escolher_mes(meses, pedido)
+        zips = listar_zips(mes)
+        faltando = prefixos_faltando(zips)
+        if faltando:
+            raise ValueError('Mês %s incompleto na fonte; faltam arquivos: %s'
+                             % (mes, ', '.join(faltando)))
+        return mes, zips
+    for mes in sorted(meses, reverse=True):
+        zips = listar_zips(mes)
+        faltando = prefixos_faltando(zips)
+        if not faltando:
+            return mes, zips
+        print('Mês %s incompleto (faltam: %s); tentando o mês anterior.'
+              % (mes, ', '.join(faltando)))
+    raise ValueError('Nenhum mês completo disponível na fonte da Receita.')
 
 
 def precisa_baixar(caminho_local: str, tamanho_remoto: int) -> bool:
@@ -95,5 +131,8 @@ def baixar(mes: str, nome: str, destino_dir: str, progresso=None) -> str:
                 baixados += len(chunk)
                 if progresso:
                     progresso(baixados, total)
+    if total and baixados != total:
+        raise IOError('Download incompleto de %s: recebidos %d de %d bytes.'
+                      % (nome, baixados, total))
     os.replace(parcial, final)
     return final

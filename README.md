@@ -38,6 +38,9 @@ pip install -r requirements.txt
    - Os arquivos são grandes. Dependendo da infraestrutura isso deve levar muitas horas para conclusão.
    - Arquivos de 2026-11: 37 arquivos, cerca de `7 GB` compactados.
    - Os downloads são feitos por WebDAV da pasta compartilhada da Receita (`https://arquivos.receitafederal.gov.br/public.php/webdav/`). Arquivos já baixados com o mesmo tamanho são pulados.
+   - Se o download for interrompido ou falhar, execute novamente: os arquivos completos são pulados.
+   - Se o mês mais recente ainda estiver incompleto na fonte, o script usa o mais recente que esteja completo. `RF_MES` força um mês específico (que deve estar completo).
+   - Pastas `AAAA-MM` antigas, e zips/CSVs soltos nas pastas raiz deixados pela versão anterior, podem ser apagados para liberar espaço.
 
 ---------------------
 

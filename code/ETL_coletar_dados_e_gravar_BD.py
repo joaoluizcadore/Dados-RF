@@ -64,28 +64,30 @@ extracted_files = None
 try:
     output_files = getEnv('OUTPUT_FILES_PATH')
     extracted_files = getEnv('EXTRACTED_FILES_PATH')
-
-    # Mês de referência (AAAA-MM). Vazio ou não definido: usa o mais recente.
-    mes = fonte_rf.escolher_mes(fonte_rf.listar_meses(), getEnv('RF_MES'))
-    print('Mês escolhido: ' + mes)
-
-    # Cada mês fica em sua própria subpasta
-    output_files = os.path.join(output_files, mes)
-    makedirs(output_files)
-
-    extracted_files = os.path.join(extracted_files, mes)
-    makedirs(extracted_files)
-
-    print('Diretórios definidos: \n' +
-          'output_files: ' + str(output_files)  + '\n' +
-          'extracted_files: ' + str(extracted_files))
-except Exception as e:
-    print('Erro na definição dos diretórios ou do mês, verifique o arquivo ".env" ou o local informado do seu arquivo de configuração.')
+    if not output_files or not extracted_files:
+        raise ValueError('OUTPUT_FILES_PATH e EXTRACTED_FILES_PATH devem estar definidos.')
+except Exception:
+    print('Erro na definição dos diretórios, verifique o arquivo ".env" ou o local informado do seu arquivo de configuração.')
     raise
 
 #%%
-Files = fonte_rf.listar_zips(mes)
+# Mês de referência (AAAA-MM). Vazio ou não definido: usa o mais recente que esteja completo.
+# (Chamada de rede: erros de conexão/HTTP não têm relação com o ".env".)
+mes, Files = fonte_rf.escolher_mes_completo(fonte_rf.listar_meses(), getEnv('RF_MES'))
+print('Mês escolhido: ' + mes)
 
+# Cada mês fica em sua própria subpasta
+output_files = os.path.join(output_files, mes)
+makedirs(output_files)
+
+extracted_files = os.path.join(extracted_files, mes)
+makedirs(extracted_files)
+
+print('Diretórios definidos: \n' +
+      'output_files: ' + str(output_files)  + '\n' +
+      'extracted_files: ' + str(extracted_files))
+
+#%%
 print('Arquivos que serão baixados:')
 i_f = 0
 for nome, tamanho in Files:
@@ -119,7 +121,16 @@ for nome, tamanho in Files:
 ####################################################################################################################################################
 
 #%%
+# Limpar arquivos soltos da pasta do mês (evita CSVs velhos se o mês foi republicado).
+# Apenas arquivos diretamente dentro da pasta do mês; sem recursão.
+for entrada in os.listdir(extracted_files):
+    caminho = os.path.join(extracted_files, entrada)
+    if os.path.isfile(caminho) or os.path.islink(caminho):
+        os.remove(caminho)
+
+#%%
 # Extracting files:
+falhas_extracao = []
 i_l = 0
 for nome, tamanho in Files:
     i_l += 1
@@ -131,6 +142,13 @@ for nome, tamanho in Files:
             zip_ref.extractall(extracted_files)
     except Exception as e:
         print('Erro ao descompactar ' + nome + ': ' + str(e))
+        falhas_extracao.append(nome)
+
+# Aborta antes de mexer no banco: carga parcial deixaria tabelas incompletas.
+if falhas_extracao:
+    raise RuntimeError('Falha ao descompactar %d arquivo(s): %s. Nenhuma tabela foi alterada; '
+                       'apague os zips com erro e execute novamente.'
+                       % (len(falhas_extracao), ', '.join(falhas_extracao)))
 
 #%%
 ########################################################################################################################

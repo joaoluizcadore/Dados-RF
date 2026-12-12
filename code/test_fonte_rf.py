@@ -115,6 +115,60 @@ class TestFonteRF(unittest.TestCase):
             self.assertTrue(kwargs['stream'])
             self.assertEqual(chamadas[-1], (4, 4))
 
+    def test_escolher_mes_lista_vazia(self):
+        with self.assertRaises(ValueError) as ctx:
+            fonte_rf.escolher_mes([], None)
+        self.assertIn('Nenhum mês', str(ctx.exception))
+
+    def test_prefixos_faltando(self):
+        todos = [(p + '0.zip', 1) for p in fonte_rf.PREFIXOS_ESPERADOS]
+        self.assertEqual(fonte_rf.prefixos_faltando(todos), [])
+        self.assertEqual(fonte_rf.prefixos_faltando([]), list(fonte_rf.PREFIXOS_ESPERADOS))
+        parcial = [z for z in todos if not z[0].startswith(('Socios', 'Cnaes'))]
+        self.assertEqual(fonte_rf.prefixos_faltando(parcial), ['Socios', 'Cnaes'])
+
+    def _zips_completos(self):
+        return [(p + '0.zip', 1) for p in fonte_rf.PREFIXOS_ESPERADOS]
+
+    def test_escolher_mes_completo_mais_recente(self):
+        with mock.patch.object(fonte_rf, 'listar_zips', return_value=self._zips_completos()):
+            mes, zips = fonte_rf.escolher_mes_completo(['2026-10', '2026-11'], None)
+        self.assertEqual(mes, '2026-11')
+        self.assertEqual(zips, self._zips_completos())
+
+    def test_escolher_mes_completo_recua_se_incompleto(self):
+        def fake(mes):
+            return self._zips_completos() if mes == '2026-10' else [('Empresas0.zip', 1)]
+        with mock.patch.object(fonte_rf, 'listar_zips', side_effect=fake):
+            with mock.patch('builtins.print') as pr:
+                mes, zips = fonte_rf.escolher_mes_completo(['2026-10', '2026-11'], '')
+        self.assertEqual(mes, '2026-10')
+        self.assertIn('2026-11', pr.call_args_list[0][0][0])
+
+    def test_escolher_mes_completo_rf_mes_incompleto(self):
+        with mock.patch.object(fonte_rf, 'listar_zips', return_value=[('Empresas0.zip', 1)]):
+            with self.assertRaises(ValueError) as ctx:
+                fonte_rf.escolher_mes_completo(['2026-10', '2026-11'], '2026-11')
+        self.assertIn('Socios', str(ctx.exception))
+
+    def test_escolher_mes_completo_nenhum_completo(self):
+        with mock.patch.object(fonte_rf, 'listar_zips', return_value=[]):
+            with mock.patch('builtins.print'):
+                with self.assertRaises(ValueError):
+                    fonte_rf.escolher_mes_completo(['2026-10', '2026-11'], None)
+
+    def test_baixar_tamanho_incorreto(self):
+        with tempfile.TemporaryDirectory() as d:
+            resp = mock.MagicMock()
+            resp.headers = {'Content-Length': '5'}
+            resp.iter_content.return_value = [b'ab', b'cd']
+            resp.__enter__.return_value = resp
+            with mock.patch.object(fonte_rf, 'requests') as req:
+                req.get.return_value = resp
+                with self.assertRaises(OSError):
+                    fonte_rf.baixar('2026-11', 'X.zip', d)
+            self.assertFalse(os.path.exists(os.path.join(d, 'X.zip')))
+
 
 if __name__ == '__main__':
     unittest.main()
