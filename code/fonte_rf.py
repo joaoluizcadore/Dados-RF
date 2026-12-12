@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import xml.etree.ElementTree as ET
 from urllib.parse import quote, unquote
 
@@ -136,3 +138,33 @@ def baixar(mes: str, nome: str, destino_dir: str, progresso=None) -> str:
                       % (nome, baixados, total))
     os.replace(parcial, final)
     return final
+
+
+def baixar_todos(mes: str, zips: list[tuple[str, int]], destino_dir: str,
+                 paralelo: int = 4, log=print) -> list[str]:
+    """Baixa os zips do mês que faltam (ou mudaram de tamanho), vários ao mesmo tempo.
+
+    O servidor limita a velocidade por conexão, então baixar em paralelo multiplica
+    a taxa total. Devolve os caminhos locais na mesma ordem de ``zips``.
+    """
+    caminhos = [os.path.join(destino_dir, nome) for nome, _ in zips]
+    pendentes = sorted(((nome, tamanho) for nome, tamanho in zips
+                        if precisa_baixar(os.path.join(destino_dir, nome), tamanho)),
+                       key=lambda z: z[1], reverse=True)  # maiores primeiro
+    log('%d de %d arquivos já baixados; baixando %d (%d em paralelo)...'
+        % (len(zips) - len(pendentes), len(zips), len(pendentes), paralelo))
+    inicio = time.time()
+    with ThreadPoolExecutor(max_workers=paralelo) as ex:
+        futuros = {ex.submit(baixar, mes, nome, destino_dir): (nome, tamanho)
+                   for nome, tamanho in pendentes}
+        try:
+            for i, futuro in enumerate(as_completed(futuros), 1):
+                futuro.result()
+                nome, tamanho = futuros[futuro]
+                log('  [%d/%d] %s (%.0f MB) - %.0fs'
+                    % (i, len(pendentes), nome, tamanho / 1e6, time.time() - inicio))
+        except BaseException:
+            for futuro in futuros:
+                futuro.cancel()
+            raise
+    return caminhos

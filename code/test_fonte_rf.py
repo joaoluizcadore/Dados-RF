@@ -170,5 +170,26 @@ class TestFonteRF(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(d, 'X.zip')))
 
 
+class TestBaixarTodos(unittest.TestCase):
+    def test_baixa_so_o_que_falta_e_devolve_caminhos(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, 'A.zip'), 'wb') as f:
+                f.write(b'1234')
+            zips = [('A.zip', 4), ('B.zip', 10), ('C.zip', 20)]
+            with mock.patch('fonte_rf.baixar',
+                            side_effect=lambda mes, nome, destino: os.path.join(destino, nome)) as b:
+                caminhos = fonte_rf.baixar_todos('2026-11', zips, d, paralelo=2,
+                                                 log=lambda *_: None)
+            self.assertEqual(sorted(c.args[1] for c in b.call_args_list), ['B.zip', 'C.zip'])
+            self.assertEqual(caminhos, [os.path.join(d, n) for n, _ in zips])
+
+    def test_erro_propaga(self):
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch('fonte_rf.baixar', side_effect=IOError('falhou')):
+                with self.assertRaises(IOError):
+                    fonte_rf.baixar_todos('2026-11', [('B.zip', 10)], d, paralelo=2,
+                                          log=lambda *_: None)
+
+
 if __name__ == '__main__':
     unittest.main()
