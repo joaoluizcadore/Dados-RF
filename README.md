@@ -1,5 +1,5 @@
 # Dados Públicos CNPJ
-- Fonte oficial da Receita Federal do Brasil, [aqui](https://dados.gov.br/dados/conjuntos-dados/cadastro-nacional-da-pessoa-juridica---cnpj).
+- Fonte oficial da Receita Federal do Brasil (pasta compartilhada com os arquivos), [aqui](https://arquivos.receitafederal.gov.br/index.php/s/YggdBLfdninEJX9).
 - Layout dos arquivos, [aqui](https://www.gov.br/receitafederal/dados/cnpj-metadados.pdf).
 
 A Receita Federal do Brasil disponibiliza bases com os dados públicos do cadastro nacional de pessoas jurídicas (CNPJ).
@@ -20,8 +20,9 @@ Nesse repositório consta um processo de ETL para **i)** baixar os arquivos; **i
 1. Com o Postgres instalado, inicie a instância do servidor (pode ser local) e crie o banco de dados conforme o arquivo `banco_de_dados.sql`.
 
 2. Crie um arquivo `.env` no diretório `code`, conforme as variáveis de ambiente do seu ambiente de trabalho (localhost). Utilize como referência o arquivo `.env_template`. Você pode também, por exemplo, renomear o arquivo de `.env_template` para apenas `.env` e então utilizá-lo:
-   - `OUTPUT_FILES_PATH`: diretório de destino para o donwload dos arquivos
-   - `EXTRACTED_FILES_PATH`: diretório de destino para a extração dos arquivos .zip
+   - `OUTPUT_FILES_PATH`: diretório de destino para o donwload dos arquivos (cada mês é baixado na subpasta `<OUTPUT_FILES_PATH>/AAAA-MM/`)
+   - `EXTRACTED_FILES_PATH`: diretório de destino para a extração dos arquivos .zip (também em subpasta por mês: `<EXTRACTED_FILES_PATH>/AAAA-MM/`)
+   - `RF_MES` (opcional): mês de referência no formato `AAAA-MM`, por exemplo `2026-11`. Se vazio ou não definido, usa o mês mais recente disponível
    - `DB_USER`: usuário do banco de dados criado pelo arquivo `banco_de_dados.sql`
    - `DB_PASSWORD`: senha do usuário do BD
    - `DB_HOST`: host da conexão com o BD
@@ -35,7 +36,8 @@ pip install -r requirements.txt
 
 4. Execute o arquivo `ETL_coletar_dados_e_gravar_BD.py` e aguarde a finalização do processo.
    - Os arquivos são grandes. Dependendo da infraestrutura isso deve levar muitas horas para conclusão.
-   - Arquivos de 08/05/2021: `4,68 GB` compactados e `17,1 GB` descompactados.
+   - Arquivos de 2026-11: 37 arquivos, cerca de `7 GB` compactados.
+   - Os downloads são feitos por WebDAV da pasta compartilhada da Receita (`https://arquivos.receitafederal.gov.br/public.php/webdav/`). Arquivos já baixados com o mesmo tamanho são pulados.
 
 ---------------------
 

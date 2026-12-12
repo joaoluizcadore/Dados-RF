@@ -3,37 +3,13 @@ import gc
 import pathlib
 from dotenv import load_dotenv
 from sqlalchemy import create_engine
-import bs4 as bs
-import ftplib
-import gzip
+import fonte_rf
 import os
 import pandas as pd
 import psycopg2
-import re
 import sys
 import time
-import requests
-import urllib.request
-import wget
 import zipfile
-
-
-def check_diff(url, file_name):
-    '''
-    Verifica se o arquivo no servidor existe no disco e se ele tem o mesmo
-    tamanho no servidor.
-    '''
-    if not os.path.isfile(file_name):
-        return True # ainda nao foi baixado
-
-    response = requests.head(url)
-    new_size = int(response.headers.get('content-length', 0))
-    old_size = os.path.getsize(file_name)
-    if new_size != old_size:
-        os.remove(file_name)
-        return True # tamanho diferentes
-
-    return False # arquivos sao iguais
 
 
 #%%
@@ -80,69 +56,49 @@ if not os.path.isfile(dotenv_path):
 print(dotenv_path)
 load_dotenv(dotenv_path=dotenv_path)
 
-dados_rf = 'http://200.152.38.155/CNPJ/'
 
 #%%
-# Read details from ".env" file:
+# Ler detalhes do arquivo ".env":
 output_files = None
 extracted_files = None
 try:
     output_files = getEnv('OUTPUT_FILES_PATH')
+    extracted_files = getEnv('EXTRACTED_FILES_PATH')
+
+    # Mês de referência (AAAA-MM). Vazio ou não definido: usa o mais recente.
+    mes = fonte_rf.escolher_mes(fonte_rf.listar_meses(), getEnv('RF_MES'))
+    print('Mês escolhido: ' + mes)
+
+    # Cada mês fica em sua própria subpasta
+    output_files = os.path.join(output_files, mes)
     makedirs(output_files)
 
-    extracted_files = getEnv('EXTRACTED_FILES_PATH')
+    extracted_files = os.path.join(extracted_files, mes)
     makedirs(extracted_files)
 
     print('Diretórios definidos: \n' +
           'output_files: ' + str(output_files)  + '\n' +
           'extracted_files: ' + str(extracted_files))
-except:
-    pass
-    print('Erro na definição dos diretórios, verifique o arquivo ".env" ou o local informado do seu arquivo de configuração.')
+except Exception as e:
+    print('Erro na definição dos diretórios ou do mês, verifique o arquivo ".env" ou o local informado do seu arquivo de configuração.')
+    raise
 
 #%%
-raw_html = urllib.request.urlopen(dados_rf)
-raw_html = raw_html.read()
-
-# Formatar página e converter em string
-page_items = bs.BeautifulSoup(raw_html, 'lxml')
-html_str = str(page_items)
-
-# Obter arquivos
-Files = []
-text = '.zip'
-for m in re.finditer(text, html_str):
-    i_start = m.start()-40
-    i_end = m.end()
-    i_loc = html_str[i_start:i_end].find('href=')+6
-    Files.append(html_str[i_start+i_loc:i_end])
-
-# Correcao do nome dos arquivos devido a mudanca na estrutura do HTML da pagina - 31/07/22 - Aphonso Rafael
-Files_clean = []
-for i in range(len(Files)):
-    if not Files[i].find('.zip">') > -1:
-        Files_clean.append(Files[i])
-
-try:
-    del Files
-except:
-    pass
-
-Files = Files_clean
+Files = fonte_rf.listar_zips(mes)
 
 print('Arquivos que serão baixados:')
 i_f = 0
-for f in Files:
+for nome, tamanho in Files:
     i_f += 1
-    print(str(i_f) + ' - ' + f)
+    print(str(i_f) + ' - ' + nome)
 
 #%%
 ########################################################################################################################
 ## DOWNLOAD ############################################################################################################
 ########################################################################################################################
-# Create this bar_progress method which is invoked automatically from wget:
-def bar_progress(current, total, width=80):
-  progress_message = "Downloading: %d%% [%d / %d] bytes - " % (current / total * 100, current, total)
+# Barra de progresso, chamada pelo fonte_rf.baixar:
+def bar_progress(current, total):
+  progress_message = "Downloading: %d%% [%d / %d] bytes - " % (current / total * 100 if total else 0, current, total)
   # Don't use print() as it will print in new line every time.
   sys.stdout.write("\r" + progress_message)
   sys.stdout.flush()
@@ -150,38 +106,31 @@ def bar_progress(current, total, width=80):
 #%%
 # Download arquivos ################################################################################################################################
 i_l = 0
-for l in Files:
-    # Download dos arquivos
+for nome, tamanho in Files:
     i_l += 1
     print('Baixando arquivo:')
-    print(str(i_l) + ' - ' + l)
-    url = dados_rf+l
-    file_name = os.path.join(output_files, l)
-    if check_diff(url, file_name):
-        wget.download(url, out=output_files, bar=bar_progress)
-
-#%%
-# Download layout:
-# FIXME está pedindo login gov.br
-# Layout = 'https://www.gov.br/receitafederal/pt-br/assuntos/orientacao-tributaria/cadastros/consultas/arquivos/NOVOLAYOUTDOSDADOSABERTOSDOCNPJ.pdf'
-# print('Baixando layout:')
-# wget.download(Layout, out=output_files, bar=bar_progress)
+    print(str(i_l) + ' - ' + nome)
+    if fonte_rf.precisa_baixar(os.path.join(output_files, nome), tamanho):
+        fonte_rf.baixar(mes, nome, output_files, progresso=bar_progress)
+        sys.stdout.write('\n')
+    else:
+        print('Arquivo já existe, pulando.')
 
 ####################################################################################################################################################
 
 #%%
 # Extracting files:
 i_l = 0
-for l in Files:
+for nome, tamanho in Files:
+    i_l += 1
+    print('Descompactando arquivo:')
+    print(str(i_l) + ' - ' + nome)
     try:
-        i_l += 1
-        print('Descompactando arquivo:')
-        print(str(i_l) + ' - ' + l)
-        full_path = os.path.join(output_files, l)
+        full_path = os.path.join(output_files, nome)
         with zipfile.ZipFile(full_path, 'r') as zip_ref:
             zip_ref.extractall(extracted_files)
-    except:
-        pass
+    except Exception as e:
+        print('Erro ao descompactar ' + nome + ': ' + str(e))
 
 #%%
 ########################################################################################################################
@@ -190,7 +139,7 @@ for l in Files:
 insert_start = time.time()
 
 # Files:
-Items = [name for name in os.listdir(extracted_files) if name.endswith('')]
+Items = os.listdir(extracted_files)
 
 # Separar arquivos:
 arquivos_empresa = []
