@@ -121,7 +121,7 @@ def sql_copy(tabela: str) -> str:
             "ENCODING 'LATIN1', FORCE_NULL (%s))" % (tabela, nomes, nomes))
 
 
-_MEMORIA_RE = re.compile(r'^\d+\s*(kB|MB|GB)?$')
+_MEMORIA_RE = re.compile(r'\d+(MB|GB)')  # o PostgreSQL exige pelo menos 1MB
 
 
 def _testar_zip(caminho: str) -> None:
@@ -129,7 +129,8 @@ def _testar_zip(caminho: str) -> None:
     try:
         with zipfile.ZipFile(caminho) as z:
             ruim = z.testzip()
-    except (OSError, EOFError, zipfile.BadZipFile, zlib.error) as e:
+    except (OSError, EOFError, RuntimeError, NotImplementedError,
+            zipfile.BadZipFile, zlib.error) as e:
         raise ValueError('Zip corrompido %s: %s' % (caminho, e)) from e
     if ruim is not None:
         raise ValueError('Zip corrompido %s: erro de CRC em %s' % (caminho, ruim))
@@ -165,13 +166,22 @@ class _Conexoes:
         self._conexao = conexao
         self._ativas = set()
         self._trava = threading.Lock()
+        self._cancelado = False  # fica marcado: conexões abertas depois também param
+
+    def verificar(self) -> None:
+        if self._cancelado:
+            raise InterruptedError('Carga cancelada.')
 
     @contextmanager
     def abrir(self):
+        self.verificar()
         conn = psycopg2.connect(**self._conexao)
         with self._trava:
             self._ativas.add(conn)
+            cancelado = self._cancelado
         try:
+            if cancelado:  # cancelamento chegou enquanto a conexão abria
+                raise InterruptedError('Carga cancelada.')
             yield conn
         finally:
             with self._trava:
@@ -180,6 +190,7 @@ class _Conexoes:
 
     def cancelar_todas(self) -> None:
         with self._trava:
+            self._cancelado = True
             ativas = list(self._ativas)
         for conn in ativas:
             try:
@@ -191,6 +202,7 @@ class _Conexoes:
 def _executar(conexoes: _Conexoes, *comandos: str) -> None:
     with conexoes.abrir() as conn, conn, conn.cursor() as cur:
         for comando in comandos:
+            conexoes.verificar()  # entre comandos não há consulta ativa para cancelar
             cur.execute(comando)
 
 
@@ -213,7 +225,7 @@ def carregar(zips: list[str], conexao: dict, paralelo: int = 4,
     """
     if paralelo < 1:
         raise ValueError('O paralelismo deve ser pelo menos 1 (recebido: %r).' % paralelo)
-    if not _MEMORIA_RE.match(maintenance_work_mem):
+    if not _MEMORIA_RE.fullmatch(maintenance_work_mem):
         raise ValueError('maintenance_work_mem inválido: %r (use, por exemplo, 256MB).'
                          % maintenance_work_mem)
     inicio = time.time()

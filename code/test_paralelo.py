@@ -46,6 +46,30 @@ class TestExecutar(unittest.TestCase):
             paralelo.executar(tarefas, 1, log=_mudo)
         self.assertEqual(executadas, [])
 
+    def test_tarefa_seguinte_nao_comeca_quando_outra_falha(self):
+        # a thread que falhou não pode pegar a próxima tarefa antes do cancelamento
+        executadas = []
+
+        def falha():
+            time.sleep(0.05)  # garante que todas as tarefas já foram enviadas
+            raise ValueError('x')
+
+        tarefas = [('falha', falha)] + [(str(i), lambda i=i: executadas.append(i))
+                                        for i in range(5)]
+        for _ in range(10):
+            with self.assertRaises(ValueError):
+                paralelo.executar(tarefas, 1, log=_mudo)
+        self.assertEqual(executadas, [])
+
+    def test_relanca_o_erro_real_e_nao_o_cancelamento(self):
+        mensagens = []
+        for _ in range(20):
+            tarefas = [('falha', lambda: (_ for _ in ()).throw(KeyError('real')))] + \
+                      [(str(i), lambda: None) for i in range(10)]
+            with self.assertRaises(KeyError):
+                paralelo.executar(tarefas, 4, log=mensagens.append)
+        self.assertTrue(all('falha' in m for m in mensagens if 'Falha' in m), mensagens)
+
     def test_paralelo_invalido(self):
         with self.assertRaises(ValueError):
             paralelo.executar([('a', lambda: 1)], 0, log=_mudo)

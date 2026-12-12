@@ -24,7 +24,7 @@ Nesse repositório consta um processo de ETL para **i)** baixar os arquivos e **
    - `RF_MES` (opcional): mês de referência no formato `AAAA-MM`, por exemplo `2026-11`. Se vazio ou não definido, usa o mês mais recente completo
    - `DOWNLOAD_PARALELO` (opcional, padrão 4): quantos arquivos baixar ao mesmo tempo. O servidor da Receita limita a velocidade por conexão (cerca de 3–4 MB/s), então baixar em paralelo multiplica a taxa total
    - `CARGA_PARALELA` (opcional, padrão 4): quantos arquivos carregar no banco ao mesmo tempo
-   - `MAINTENANCE_WORK_MEM` (opcional, padrão `256MB`): memória por conexão na criação dos índices. Como até `CARGA_PARALELA` índices são criados ao mesmo tempo, o pico é `CARGA_PARALELA` × esse valor; reduza em servidores com pouca memória
+   - `MAINTENANCE_WORK_MEM` (opcional, padrão `256MB`; use `MB` ou `GB`, mínimo `1MB`): memória por conexão na criação dos índices. Como até `CARGA_PARALELA` índices são criados ao mesmo tempo, o pico é `CARGA_PARALELA` × esse valor; reduza em servidores com pouca memória
    - `DB_USER`: usuário do banco de dados criado pelo arquivo `banco_de_dados.sql`
    - `DB_PASSWORD`: senha do usuário do BD
    - `DB_HOST`: host da conexão com o BD
