@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import re
 import xml.etree.ElementTree as ET
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import requests
 
@@ -16,6 +16,12 @@ _MES_RE = re.compile(r'^\d{4}-\d{2}$')
 _CHUNK = 1024 * 1024
 
 
+def _nome_seguro(nome: str) -> bool:
+    """False para nomes vazios, '.', '..' ou com '/', '\\' ou NUL (risco de path traversal)."""
+    return (nome not in ('', '.', '..')
+            and not any(c in nome for c in ('/', '\\', '\0')))
+
+
 def parse_propfind(xml_text: str) -> list[dict]:
     """Converte a resposta multistatus em itens, ignorando a própria pasta consultada."""
     raiz = ET.fromstring(xml_text)
@@ -23,6 +29,8 @@ def parse_propfind(xml_text: str) -> list[dict]:
     for resp in raiz.findall('d:response', _NS)[1:]:
         href = resp.findtext('d:href', default='', namespaces=_NS)
         nome = unquote(href.rstrip('/').rsplit('/', 1)[-1])
+        if not _nome_seguro(nome):
+            continue
         pasta = resp.find('.//d:resourcetype/d:collection', _NS) is not None
         tam = resp.findtext('.//d:getcontentlength', namespaces=_NS)
         itens.append({'nome': nome, 'pasta': pasta,
@@ -58,7 +66,7 @@ def escolher_mes(meses: list[str], rf_mes: str | None) -> str:
 
 def listar_zips(mes: str) -> list[tuple[str, int]]:
     """(nome, tamanho) dos arquivos .zip do mês, ordenados por nome."""
-    return sorted((i['nome'], i['tamanho']) for i in listar(mes + '/')
+    return sorted((i['nome'], i['tamanho']) for i in listar(quote(mes, safe='') + '/')
                   if not i['pasta'] and i['nome'].lower().endswith('.zip'))
 
 
@@ -71,8 +79,12 @@ def precisa_baixar(caminho_local: str, tamanho_remoto: int) -> bool:
 def baixar(mes: str, nome: str, destino_dir: str, progresso=None) -> str:
     """Baixa um arquivo do mês para destino_dir via <nome>.part; devolve o caminho final."""
     final = os.path.join(destino_dir, nome)
+    if (not _nome_seguro(nome) or os.path.dirname(os.path.realpath(final))
+            != os.path.realpath(destino_dir)):
+        raise ValueError('Nome de arquivo inválido ou fora do destino: %r' % nome)
     parcial = final + '.part'
-    with requests.get(WEBDAV_URL + mes + '/' + nome, stream=True,
+    url = WEBDAV_URL + quote(mes, safe='') + '/' + quote(nome, safe='')
+    with requests.get(url, stream=True,
                       auth=(SHARE_TOKEN, ''), timeout=60) as resp:
         resp.raise_for_status()
         total = int(resp.headers.get('Content-Length') or 0)

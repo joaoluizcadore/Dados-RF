@@ -26,6 +26,31 @@ class TestFonteRF(unittest.TestCase):
         self.assertIn({'nome': '2026-11', 'pasta': True, 'tamanho': None}, itens)
         self.assertIn({'nome': 'F.K03200$Z.zip', 'pasta': False, 'tamanho': 22078}, itens)
 
+    def test_parse_propfind_descarta_nomes_perigosos(self):
+        def resp(href):
+            return ('<d:response><d:href>%s</d:href><d:propstat><d:prop><d:resourcetype/>'
+                    '<d:getcontentlength>1</d:getcontentlength></d:prop></d:propstat></d:response>' % href)
+        xml = XML.replace('</d:multistatus>',
+                          resp('/public.php/webdav/2026-11/..%2F..%2Fevil.zip')
+                          + resp('/public.php/webdav/2026-11/%2E%2E/')
+                          + resp('/public.php/webdav/2026-11/a%5Cb.zip')
+                          + '</d:multistatus>')
+        nomes = [i['nome'] for i in fonte_rf.parse_propfind(xml)]
+        self.assertEqual(len(nomes), 4)
+        self.assertIn('F.K03200$Z.zip', nomes)
+
+    def test_baixar_rejeita_nome_perigoso(self):
+        with tempfile.TemporaryDirectory() as base:
+            d = os.path.join(base, 'destino')
+            os.mkdir(d)
+            with mock.patch.object(fonte_rf, 'requests') as req:
+                for nome in ('../evil.zip', '..', 'a/b.zip', ''):
+                    with self.assertRaises(ValueError):
+                        fonte_rf.baixar('2026-11', nome, d)
+                req.get.assert_not_called()
+            self.assertEqual(os.listdir(base), ['destino'])
+            self.assertEqual(os.listdir(d), [])
+
     def test_listar_meses_so_pastas_aaaa_mm(self):
         with mock.patch.object(fonte_rf, 'listar', return_value=fonte_rf.parse_propfind(XML)):
             self.assertEqual(fonte_rf.listar_meses(), ['2026-10', '2026-11'])
