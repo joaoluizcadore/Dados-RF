@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import os
 import re
-import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
 import xml.etree.ElementTree as ET
 from urllib.parse import quote, unquote
 
 import requests
+
+import paralelo as _paralelo
 
 WEBDAV_URL = 'https://arquivos.receitafederal.gov.br/public.php/webdav/'
 SHARE_TOKEN = 'YggdBLfdninEJX9'
@@ -114,8 +115,10 @@ def precisa_baixar(caminho_local: str, tamanho_remoto: int) -> bool:
             or os.path.getsize(caminho_local) != tamanho_remoto)
 
 
-def baixar(mes: str, nome: str, destino_dir: str, progresso=None) -> str:
-    """Baixa um arquivo do mês para destino_dir via <nome>.part; devolve o caminho final."""
+def baixar(mes: str, nome: str, destino_dir: str, progresso=None, parar=None) -> str:
+    """Baixa um arquivo do mês para destino_dir via <nome>.part; devolve o caminho final.
+
+    parar: threading.Event opcional; quando sinalizado, o download é interrompido."""
     final = os.path.join(destino_dir, nome)
     if (not _nome_seguro(nome) or os.path.dirname(os.path.realpath(final))
             != os.path.realpath(destino_dir)):
@@ -129,6 +132,8 @@ def baixar(mes: str, nome: str, destino_dir: str, progresso=None) -> str:
         baixados = 0
         with open(parcial, 'wb') as f:
             for chunk in resp.iter_content(chunk_size=_CHUNK):
+                if parar is not None and parar.is_set():
+                    raise InterruptedError('Download de %s interrompido.' % nome)
                 f.write(chunk)
                 baixados += len(chunk)
                 if progresso:
@@ -153,18 +158,9 @@ def baixar_todos(mes: str, zips: list[tuple[str, int]], destino_dir: str,
                        key=lambda z: z[1], reverse=True)  # maiores primeiro
     log('%d de %d arquivos já baixados; baixando %d (%d em paralelo)...'
         % (len(zips) - len(pendentes), len(zips), len(pendentes), paralelo))
-    inicio = time.time()
-    with ThreadPoolExecutor(max_workers=paralelo) as ex:
-        futuros = {ex.submit(baixar, mes, nome, destino_dir): (nome, tamanho)
-                   for nome, tamanho in pendentes}
-        try:
-            for i, futuro in enumerate(as_completed(futuros), 1):
-                futuro.result()
-                nome, tamanho = futuros[futuro]
-                log('  [%d/%d] %s (%.0f MB) - %.0fs'
-                    % (i, len(pendentes), nome, tamanho / 1e6, time.time() - inicio))
-        except BaseException:
-            for futuro in futuros:
-                futuro.cancel()
-            raise
+    parar = threading.Event()
+    _paralelo.executar([('%s (%.0f MB)' % (nome, tamanho / 1e6),
+                         lambda nome=nome: baixar(mes, nome, destino_dir, parar=parar))
+                        for nome, tamanho in pendentes],
+                       paralelo, log, ao_falhar=parar.set)
     return caminhos

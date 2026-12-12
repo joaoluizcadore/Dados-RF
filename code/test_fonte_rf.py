@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -177,11 +178,38 @@ class TestBaixarTodos(unittest.TestCase):
                 f.write(b'1234')
             zips = [('A.zip', 4), ('B.zip', 10), ('C.zip', 20)]
             with mock.patch('fonte_rf.baixar',
-                            side_effect=lambda mes, nome, destino: os.path.join(destino, nome)) as b:
+                            side_effect=lambda mes, nome, destino, **kw: os.path.join(destino, nome)) as b:
                 caminhos = fonte_rf.baixar_todos('2026-11', zips, d, paralelo=2,
                                                  log=lambda *_: None)
             self.assertEqual(sorted(c.args[1] for c in b.call_args_list), ['B.zip', 'C.zip'])
             self.assertEqual(caminhos, [os.path.join(d, n) for n, _ in zips])
+
+    def test_baixar_para_quando_sinalizado(self):
+        parar = threading.Event()
+        parar.set()
+        resp = mock.MagicMock()
+        resp.__enter__.return_value = resp
+        resp.headers = {'Content-Length': '4'}
+        resp.iter_content.return_value = [b'ab', b'cd']
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch('fonte_rf.requests.get', return_value=resp):
+            with self.assertRaises(InterruptedError):
+                fonte_rf.baixar('2026-11', 'X.zip', d, parar=parar)
+            self.assertFalse(os.path.exists(os.path.join(d, 'X.zip')))
+
+    def test_erro_interrompe_os_outros_downloads(self):
+        def baixar(mes, nome, destino, parar=None, **kw):
+            if nome == 'ERRO.zip':
+                raise IOError('falhou')
+            if not parar.wait(5):
+                raise AssertionError('o sinal de parada não chegou')
+            raise InterruptedError('parado')
+
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch('fonte_rf.baixar', side_effect=baixar):
+            with self.assertRaises(IOError):
+                fonte_rf.baixar_todos('2026-11', [('LENTO.zip', 10), ('ERRO.zip', 5)], d,
+                                      paralelo=2, log=lambda *_: None)
 
     def test_erro_propaga(self):
         with tempfile.TemporaryDirectory() as d:

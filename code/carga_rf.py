@@ -10,11 +10,16 @@ anterior do script, para não quebrar consultas existentes.
 from __future__ import annotations
 
 import os
+import re
+import threading
 import time
 import zipfile
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import zlib
+from contextlib import contextmanager
 
 import psycopg2
+
+import paralelo as _paralelo
 
 T, I, F = 'text', 'integer', 'double precision'
 
@@ -91,7 +96,13 @@ class SemNul:
         self._arquivo = arquivo
 
     def read(self, tamanho: int = -1) -> bytes:
-        return self._arquivo.read(tamanho).replace(b'\x00', b'')
+        # Leitura vazia significa fim do arquivo para o COPY: um bloco formado só por NUL
+        # não pode virar b'', senão o resto do arquivo seria descartado sem erro.
+        while True:
+            bloco = self._arquivo.read(tamanho)
+            limpo = bloco.replace(b'\x00', b'')
+            if limpo or not bloco:
+                return limpo
 
 
 def _tipo_na_carga(tabela: str, coluna: str, tipo: str) -> str:
@@ -110,7 +121,21 @@ def sql_copy(tabela: str) -> str:
             "ENCODING 'LATIN1', FORCE_NULL (%s))" % (tabela, nomes, nomes))
 
 
-def _validar(zips: list[str]) -> list[tuple[str, str, str, int]]:
+_MEMORIA_RE = re.compile(r'^\d+\s*(kB|MB|GB)?$')
+
+
+def _testar_zip(caminho: str) -> None:
+    """Descompacta o zip inteiro conferindo o CRC, sem gravar nada em disco."""
+    try:
+        with zipfile.ZipFile(caminho) as z:
+            ruim = z.testzip()
+    except (OSError, EOFError, zipfile.BadZipFile, zlib.error) as e:
+        raise ValueError('Zip corrompido %s: %s' % (caminho, e)) from e
+    if ruim is not None:
+        raise ValueError('Zip corrompido %s: erro de CRC em %s' % (caminho, ruim))
+
+
+def _validar(zips: list[str], paralelo: int, log) -> list[tuple[str, str, str, int]]:
     """Confere os zips antes de tocar no banco. Devolve (zip, membro, tabela, tamanho)."""
     itens = []
     for caminho in zips:
@@ -127,68 +152,85 @@ def _validar(zips: list[str]) -> list[tuple[str, str, str, int]]:
     faltando = sorted(set(TABELAS) - {tabela for _, _, tabela, _ in itens})
     if faltando:
         raise ValueError('Nenhum arquivo para as tabelas: %s' % ', '.join(faltando))
+    log('Conferindo a integridade dos %d zips...' % len(itens))
+    _paralelo.executar([(os.path.basename(c), lambda c=c: _testar_zip(c)) for c in zips],
+                       paralelo, log=lambda *_: None)
     return itens
 
 
-def _executar(conexao: dict, *comandos: str) -> None:
-    conn = psycopg2.connect(**conexao)
-    try:
-        with conn, conn.cursor() as cur:
-            for comando in comandos:
-                cur.execute(comando)
-    finally:
-        conn.close()
+class _Conexoes:
+    """Conexões abertas pelas threads, para cancelar o que está em andamento se algo falhar."""
 
+    def __init__(self, conexao: dict):
+        self._conexao = conexao
+        self._ativas = set()
+        self._trava = threading.Lock()
 
-def _copiar(conexao: dict, caminho: str, membro: str, tabela: str) -> int:
-    conn = psycopg2.connect(**conexao)
-    try:
-        with conn, conn.cursor() as cur, zipfile.ZipFile(caminho) as z, z.open(membro) as fh:
-            cur.copy_expert(sql_copy(tabela), SemNul(fh), size=_BLOCO)
-            return cur.rowcount
-    finally:
-        conn.close()
-
-
-def _em_paralelo(paralelo: int, tarefas: list[tuple[str, callable]], log=print) -> None:
-    """Roda (descrição, função) em paralelo, imprimindo cada conclusão; para no primeiro erro."""
-    inicio = time.time()
-    with ThreadPoolExecutor(max_workers=paralelo) as ex:
-        futuros = {ex.submit(funcao): descricao for descricao, funcao in tarefas}
+    @contextmanager
+    def abrir(self):
+        conn = psycopg2.connect(**self._conexao)
+        with self._trava:
+            self._ativas.add(conn)
         try:
-            for i, futuro in enumerate(as_completed(futuros), 1):
-                resultado = futuro.result()
-                extra = ' (%d linhas)' % resultado if isinstance(resultado, int) else ''
-                log('  [%d/%d] %s%s - %.0fs' % (i, len(tarefas), futuros[futuro], extra,
-                                                  time.time() - inicio))
-        except BaseException:
-            for futuro in futuros:
-                futuro.cancel()
-            raise
+            yield conn
+        finally:
+            with self._trava:
+                self._ativas.discard(conn)
+            conn.close()
+
+    def cancelar_todas(self) -> None:
+        with self._trava:
+            ativas = list(self._ativas)
+        for conn in ativas:
+            try:
+                conn.cancel()
+            except psycopg2.Error:
+                pass
+
+
+def _executar(conexoes: _Conexoes, *comandos: str) -> None:
+    with conexoes.abrir() as conn, conn, conn.cursor() as cur:
+        for comando in comandos:
+            cur.execute(comando)
+
+
+def _copiar(conexoes: _Conexoes, caminho: str, membro: str, tabela: str) -> int:
+    with conexoes.abrir() as conn, conn, conn.cursor() as cur, \
+            zipfile.ZipFile(caminho) as z, z.open(membro) as fh:
+        cur.copy_expert(sql_copy(tabela), SemNul(fh), size=_BLOCO)
+        return cur.rowcount
 
 
 def carregar(zips: list[str], conexao: dict, paralelo: int = 4,
-             maintenance_work_mem: str = '512MB', log=print) -> None:
+             maintenance_work_mem: str = '256MB', log=print) -> None:
     """Recria as tabelas e carrega todos os zips do mês, criando os índices no final.
 
     conexao: parâmetros do psycopg2.connect (host, port, user, password, dbname).
     paralelo: quantos arquivos (e depois índices) são processados ao mesmo tempo.
+    maintenance_work_mem: memória por conexão na criação dos índices (ex.: '256MB');
+        com `paralelo` índices ao mesmo tempo, o pico é paralelo × esse valor.
     log: função usada para as mensagens de progresso.
     """
+    if paralelo < 1:
+        raise ValueError('O paralelismo deve ser pelo menos 1 (recebido: %r).' % paralelo)
+    if not _MEMORIA_RE.match(maintenance_work_mem):
+        raise ValueError('maintenance_work_mem inválido: %r (use, por exemplo, 256MB).'
+                         % maintenance_work_mem)
     inicio = time.time()
-    itens = _validar(zips)
+    itens = _validar(zips, paralelo, log)
+    conexoes = _Conexoes(conexao)
 
     log('Recriando tabelas...')
-    _executar(conexao, *(['DROP TABLE IF EXISTS %s' % t for t in TABELAS]
-                         + [sql_create(t) for t in TABELAS]))
+    _executar(conexoes, *(['DROP TABLE IF EXISTS %s' % t for t in TABELAS]
+                          + [sql_create(t) for t in TABELAS]))
 
     log('Carregando %d arquivos (%d em paralelo)...' % (len(itens), paralelo))
     itens.sort(key=lambda item: item[3], reverse=True)  # maiores primeiro: melhor distribuição
-    _em_paralelo(paralelo, [
+    _paralelo.executar([
         ('%s -> %s' % (os.path.basename(caminho), tabela),
          lambda caminho=caminho, membro=membro, tabela=tabela:
-             _copiar(conexao, caminho, membro, tabela))
-        for caminho, membro, tabela, _ in itens], log)
+             _copiar(conexoes, caminho, membro, tabela))
+        for caminho, membro, tabela, _ in itens], paralelo, log, conexoes.cancelar_todas)
 
     log('Convertendo colunas, criando índices e atualizando estatísticas...')
     ajustes_por_tabela = {}
@@ -200,10 +242,10 @@ def carregar(zips: list[str], conexao: dict, paralelo: int = 4,
         ajustes_por_tabela.setdefault(tabela, []).append(
             'CREATE INDEX %s ON %s (%s)' % (indice, tabela, coluna))
     # Por tabela, em sequência (conversão antes do índice); tabelas diferentes em paralelo.
-    _em_paralelo(paralelo, [
+    _paralelo.executar([
         (tabela, lambda tabela=tabela, cmds=ajustes_por_tabela.get(tabela, []):
-            _executar(conexao, "SET maintenance_work_mem = '%s'" % maintenance_work_mem,
+            _executar(conexoes, "SET maintenance_work_mem = '%s'" % maintenance_work_mem,
                       *cmds, 'ANALYZE %s' % tabela))
-        for tabela in TABELAS], log)
+        for tabela in TABELAS], paralelo, log, conexoes.cancelar_todas)
 
     log('Carga concluída em %.0fs.' % (time.time() - inicio))

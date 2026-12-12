@@ -34,6 +34,9 @@ try:
                'password': getEnv('DB_PASSWORD'), 'dbname': getEnv('DB_NAME')}
     download_paralelo = int(getEnv('DOWNLOAD_PARALELO', 4))
     carga_paralela = int(getEnv('CARGA_PARALELA', 4))
+    if download_paralelo < 1 or carga_paralela < 1:
+        raise ValueError('DOWNLOAD_PARALELO e CARGA_PARALELA devem ser pelo menos 1.')
+    maintenance_work_mem = getEnv('MAINTENANCE_WORK_MEM', '256MB')
 except Exception:
     print('Erro na leitura das configurações, verifique o arquivo ".env" ou o local informado do seu arquivo de configuração.')
     raise
@@ -44,6 +47,12 @@ except Exception:
 inicio = time.time()
 mes, Files = fonte_rf.escolher_mes_completo(fonte_rf.listar_meses(), getEnv('RF_MES'))
 print('Mês escolhido: ' + mes)
+
+# Só os arquivos que o script sabe carregar; outros que a Receita venha a publicar são ignorados.
+ignorados = [nome for nome, _ in Files if not nome.startswith(fonte_rf.PREFIXOS_ESPERADOS)]
+if ignorados:
+    print('Arquivos ignorados (sem tabela correspondente): ' + ', '.join(ignorados))
+Files = [(nome, tamanho) for nome, tamanho in Files if nome.startswith(fonte_rf.PREFIXOS_ESPERADOS)]
 
 # Cada mês fica em sua própria subpasta
 output_files = os.path.join(output_files, mes)
@@ -64,7 +73,7 @@ print('Tempo de download (em segundos): %.0f' % (time.time() - download_inicio))
 ########################################################################################################################
 # Os zips são lidos direto (sem descompactar em disco) e enviados ao PostgreSQL com COPY.
 # As tabelas são apagadas e recriadas; os índices em `cnpj_basico` são criados no final.
-carga_rf.carregar(zips, conexao, paralelo=carga_paralela)
+carga_rf.carregar(zips, conexao, paralelo=carga_paralela, maintenance_work_mem=maintenance_work_mem)
 
 #%%
 print('Tempo total (em segundos): %.0f' % (time.time() - inicio))

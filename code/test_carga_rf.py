@@ -8,10 +8,12 @@ Sem essa variável eles são pulados.
 import io
 import os
 import tempfile
+import time
 import unittest
 import zipfile
 
 import carga_rf
+import fonte_rf
 
 RF_TEST_DB = os.environ.get('RF_TEST_DB')
 
@@ -35,6 +37,9 @@ class TestTabelaDoZip(unittest.TestCase):
     def test_todas_as_tabelas_tem_prefixo(self):
         self.assertEqual(sorted(carga_rf.TABELAS), sorted(carga_rf.PREFIXO_TABELA.values()))
 
+    def test_prefixos_iguais_aos_da_fonte(self):
+        self.assertEqual(set(carga_rf.PREFIXO_TABELA), set(fonte_rf.PREFIXOS_ESPERADOS))
+
 
 class TestSemNul(unittest.TestCase):
     def test_remove_nul_e_preserva_resto(self):
@@ -47,6 +52,18 @@ class TestSemNul(unittest.TestCase):
                 break
             saida += parte
         self.assertEqual(saida, dados.replace(b'\x00', b''))
+
+    def test_bloco_inteiro_de_nul_nao_encerra_a_leitura(self):
+        # leitura vazia significa fim de arquivo para o COPY; um bloco só de NUL não pode parecer fim
+        dados = b'"1"\n' + b'\x00' * 100 + b'"2"\n' * 4
+        leitor = carga_rf.SemNul(io.BytesIO(dados))
+        saida = b''
+        while True:
+            parte = leitor.read(8)
+            if not parte:
+                break
+            saida += parte
+        self.assertEqual(saida, b'"1"\n' + b'"2"\n' * 4)
 
 
 class TestSqlCopy(unittest.TestCase):
@@ -77,7 +94,9 @@ def _mes_ficticio(pasta):
     return [
         _zip(pasta, 'Empresas0.zip', 'A.EMPRECSV',
              ['"12345678";"PADARIA SÃO JOÃO LTDA";"2062";"49";"1500,50";"01";""\n',
-              '"87654321";"NA";"2062";"49";"0,00";"";""\n']),
+              '"87654321";"NA";"2062";"49";"0,00";"";""\n',
+              # aspas escapadas e quebra de linha dentro do campo aparecem nos dados reais
+              '"22222222";"EMPRESA ""ASPAS""\nNA LINHA";"2062";"49";"0,00";"01";""\n']),
         _zip(pasta, 'Empresas1.zip', 'B.EMPRECSV',
              ['"11111111";"EMPRESA\x00 COM NUL";"2062";"49";"120000000000,00";"05";""\n']),
         _zip(pasta, 'Estabelecimentos0.zip', 'A.ESTABELE', est),
@@ -118,7 +137,7 @@ class TestCargaIntegracao(unittest.TestCase):
             return cur.fetchall()
 
     def test_contagens(self):
-        esperado = {'empresa': 3, 'estabelecimento': 1, 'socios': 1, 'simples': 1, 'cnae': 1,
+        esperado = {'empresa': 4, 'estabelecimento': 1, 'socios': 1, 'simples': 1, 'cnae': 1,
                     'moti': 2, 'munic': 1, 'natju': 1, 'pais': 1, 'quals': 1}
         for tabela, n in esperado.items():
             self.assertEqual(self.consulta('SELECT count(*) FROM %s' % tabela)[0][0], n, tabela)
@@ -155,6 +174,9 @@ class TestCargaIntegracao(unittest.TestCase):
                          [('EXTINÇÃO',)])
         self.assertEqual(
             self.consulta("SELECT pais, qualificacao_representante_legal FROM socios"), [(None, 0)])
+        self.assertEqual(self.consulta("SELECT razao_social FROM empresa "
+                                       "WHERE cnpj_basico = '22222222'"),
+                         [('EMPRESA "ASPAS"\nNA LINHA',)])
 
     def test_indices(self):
         indices = {r[0] for r in self.consulta("SELECT indexname FROM pg_indexes "
@@ -164,7 +186,7 @@ class TestCargaIntegracao(unittest.TestCase):
 
     def test_recarga_substitui_dados(self):
         carga_rf.carregar(self.zips, self.conexao, paralelo=2, log=_mudo)
-        self.assertEqual(self.consulta('SELECT count(*) FROM empresa')[0][0], 3)
+        self.assertEqual(self.consulta('SELECT count(*) FROM empresa')[0][0], 4)
 
     def test_zip_invalido_aborta_antes_de_apagar(self):
         ruim = os.path.join(self.tmp.name, 'Socios9.zip')
@@ -172,7 +194,59 @@ class TestCargaIntegracao(unittest.TestCase):
             f.write(b'isto nao e um zip')
         with self.assertRaises(ValueError):
             carga_rf.carregar(self.zips + [ruim], self.conexao, paralelo=2, log=_mudo)
-        self.assertEqual(self.consulta('SELECT count(*) FROM empresa')[0][0], 3)
+        self.assertEqual(self.consulta('SELECT count(*) FROM empresa')[0][0], 4)
+
+    def test_zip_com_conteudo_corrompido_aborta_antes_de_apagar(self):
+        # índice do zip intacto, dados corrompidos: só a verificação completa (CRC) detecta
+        caminho = os.path.join(self.tmp.name, 'Socios8.zip')
+        with zipfile.ZipFile(caminho, 'w', zipfile.ZIP_STORED) as z:
+            z.writestr('A.SOCIOCSV', b'"1";"2";"X";"Y";"49";"20050518";"";"Z";"";"00";"6"\n')
+        with open(caminho, 'r+b') as f:
+            conteudo = f.read()
+            pos = conteudo.index(b'"X"')
+            f.seek(pos + 1)
+            f.write(b'W')
+        with self.assertRaises(ValueError):
+            carga_rf.carregar(self.zips + [caminho], self.conexao, paralelo=2, log=_mudo)
+        self.assertEqual(self.consulta('SELECT count(*) FROM empresa')[0][0], 4)
+
+    def test_parametros_invalidos_abortam_antes_de_apagar(self):
+        with self.assertRaises(ValueError):
+            carga_rf.carregar(self.zips, self.conexao, paralelo=0, log=_mudo)
+        with self.assertRaises(ValueError):
+            carga_rf.carregar(self.zips, self.conexao, maintenance_work_mem="1GB'; DROP", log=_mudo)
+        self.assertEqual(self.consulta('SELECT count(*) FROM empresa')[0][0], 4)
+
+
+
+@unittest.skipUnless(RF_TEST_DB, 'defina RF_TEST_DB para rodar os testes de integração')
+class TestCargaComErro(unittest.TestCase):
+    def test_linha_invalida_aborta_informa_o_zip_e_fecha_conexoes(self):
+        import psycopg2
+        conexao = dict(p.split('=', 1) for p in RF_TEST_DB.split())
+        with tempfile.TemporaryDirectory() as tmp:
+            zips = _mes_ficticio(tmp)
+            # linha com colunas a menos no arquivo de sócios
+            zips.append(_zip(tmp, 'Socios7.zip', 'Z.SOCIOCSV', ['"1";"2";"FALTAM COLUNAS"\n']))
+            mensagens = []
+            with self.assertRaises(psycopg2.Error):
+                carga_rf.carregar(zips, conexao, paralelo=3, log=mensagens.append)
+        self.assertTrue(any('Socios7.zip' in m for m in mensagens), mensagens)
+        # o encerramento do processo no servidor é assíncrono: espera um pouco
+        conn = psycopg2.connect(**conexao)
+        conn.autocommit = True
+        try:
+            with conn.cursor() as cur:
+                for _ in range(30):
+                    cur.execute('SELECT count(*) FROM pg_stat_activity '
+                                'WHERE datname = current_database() AND pid <> pg_backend_pid()')
+                    abertas = cur.fetchone()[0]
+                    if abertas == 0:
+                        break
+                    time.sleep(0.1)
+                self.assertEqual(abertas, 0)
+        finally:
+            conn.close()
 
 
 if __name__ == '__main__':

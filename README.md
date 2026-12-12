@@ -24,6 +24,7 @@ Nesse repositório consta um processo de ETL para **i)** baixar os arquivos e **
    - `RF_MES` (opcional): mês de referência no formato `AAAA-MM`, por exemplo `2026-11`. Se vazio ou não definido, usa o mês mais recente completo
    - `DOWNLOAD_PARALELO` (opcional, padrão 4): quantos arquivos baixar ao mesmo tempo. O servidor da Receita limita a velocidade por conexão (cerca de 3–4 MB/s), então baixar em paralelo multiplica a taxa total
    - `CARGA_PARALELA` (opcional, padrão 4): quantos arquivos carregar no banco ao mesmo tempo
+   - `MAINTENANCE_WORK_MEM` (opcional, padrão `256MB`): memória por conexão na criação dos índices. Como até `CARGA_PARALELA` índices são criados ao mesmo tempo, o pico é `CARGA_PARALELA` × esse valor; reduza em servidores com pouca memória
    - `DB_USER`: usuário do banco de dados criado pelo arquivo `banco_de_dados.sql`
    - `DB_PASSWORD`: senha do usuário do BD
    - `DB_HOST`: host da conexão com o BD
@@ -42,6 +43,8 @@ pip install -r requirements.txt
    - Se o mês mais recente ainda estiver incompleto na fonte, o script usa o mais recente que esteja completo. `RF_MES` força um mês específico (que deve estar completo).
    - Pastas `AAAA-MM` antigas, e zips/CSVs soltos nas pastas raiz deixados pela versão anterior (inclusive a pasta de arquivos extraídos, que não é mais usada), podem ser apagados para liberar espaço.
    - As tabelas são apagadas e recriadas a cada execução, e ficam vazias enquanto a carga roda.
+   - Antes de apagar as tabelas, o script confere a integridade de todos os zips; um arquivo corrompido interrompe a execução sem mexer no banco. Para interromper a qualquer momento, use Ctrl+C.
+   - Diferença em relação às versões anteriores (que usavam pandas): textos como `NA`, `N/A`, `NULL` ou `null` nos arquivos da Receita agora são gravados como texto, e não como `NULL`. Campos vazios continuam virando `NULL`.
 
 ---------------------
 
